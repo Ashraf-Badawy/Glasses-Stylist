@@ -1,0 +1,7 @@
+{
+  "name": "Glasses Stylist",
+  "description": "AI-powered eyewear stylist that analyzes your face shape and vibe to recommend the perfect frames based on your style preference.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
