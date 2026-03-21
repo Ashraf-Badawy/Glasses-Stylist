@@ -20,24 +20,28 @@ import {
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
+declare global {
+  interface Window {
+    aistudio: {
+      hasSelectedApiKey: () => Promise<boolean>;
+      openSelectKey: () => Promise<void>;
+    };
+  }
+}
+
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-const STYLE_MODES = [
-  { id: "Luxury", label: "Luxury", desc: "Elegant, premium, gold/silver finishes", icon: "💎" },
-  { id: "Streetwear", label: "Streetwear", desc: "Bold, oversized, trendy frames", icon: "🔥" },
-  { id: "Minimal", label: "Minimal", desc: "Clean, simple, neutral tones", icon: "⚪" },
-  { id: "Sporty", label: "Sporty", desc: "Lightweight, performance-focused", icon: "🏃" },
-];
 
 export default function App() {
   const [image, setImage] = useState<string | null>(null);
-  const [styleMode, setStyleMode] = useState<string | null>(null);
+  const [referenceImage, setReferenceImage] = useState<string | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const referenceFileInputRef = useRef<HTMLInputElement>(null);
 
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -124,6 +128,18 @@ export default function App() {
     }
   };
 
+  const handleReferenceImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setReferenceImage(reader.result as string);
+        setError(null);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
@@ -138,11 +154,25 @@ export default function App() {
     }
   };
 
+  const handleReferenceDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.type.startsWith("image/")) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setReferenceImage(reader.result as string);
+        setError(null);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
 
   const analyzeFace = async () => {
     if (!image) return;
+
     setIsAnalyzing(true);
     setIsGeneratingImage(true);
     setResult(null);
@@ -150,47 +180,60 @@ export default function App() {
     setError(null);
 
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
+      // Use the environment's default API key automatically
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        throw new Error("API Key is missing in the environment.");
+      }
+      
+      const ai = new GoogleGenAI({ apiKey });
       const textModel = "gemini-3-flash-preview";
       const imageModel = "gemini-2.5-flash-image";
       
       const base64Data = image.split(",")[1];
       const mimeType = image.split(";")[0].split(":")[1];
 
+      let refBase64 = null;
+      let refMime = null;
+      if (referenceImage) {
+        refBase64 = referenceImage.split(",")[1];
+        refMime = referenceImage.split(";")[0].split(":")[1];
+      }
+
       // Step 1: Generate Stylist Report and Image Prompt
       const textPrompt = `
         You are an expert AI eyewear stylist and image generation specialist.
-        Analyze the user's face from the uploaded image and generate a realistic image editing prompt to add perfectly fitting eyeglasses.
-
-        Style Choice: ${styleMode || "Infer best style based on face and vibe"}
+        Analyze the user's face from the uploaded image and automatically determine the absolute best eyewear style that complements their features.
+        ${referenceImage ? "The user has provided a reference image. If it contains eyeglasses, try to incorporate elements of that style if it suits the user's face." : ""}
 
         STEPS:
-        1. Analyze the face: Face shape, proportions, skin tone, and overall vibe.
-        2. Choose the BEST frame based on the style:
+        1. Analyze the face: Face shape (oval, square, round, heart, etc.), proportions, skin tone, hair color, and overall aesthetic vibe.
+        2. Determine the optimal style category:
            - Luxury: thin metal, gold/silver, elegant, premium
-           - Streetwear: bold, oversized, unique shapes
-           - Minimal: clean, simple, neutral colors
-           - Sporty: lightweight, curved, performance style
-        3. Define: Frame type, size, material, and color.
+           - Streetwear: bold, oversized, unique shapes, trendy
+           - Minimal: clean, simple, neutral colors, lightweight
+           - Sporty: performance-focused, curved, durable
+           - Classic: timeless shapes, tortoise shell, professional
+        3. Define the specific frame details: Frame type, size, material, and color.
         4. Generate a PROFESSIONAL IMAGE PROMPT for an image generator to add these glasses to this specific person.
            The prompt must be concise and focused on the glasses themselves.
 
         OUTPUT FORMAT (Use Markdown):
         # Face Analysis
-        [Detailed analysis]
+        [Detailed analysis of face shape and features]
 
-        # Selected Style
-        [The chosen style mode]
+        # Recommended Style Category
+        [The style category you determined is best]
 
         # Best Frame Recommendation
         **[Frame Type]** | **[Size]** | **[Material]** | **[Color]**
-        *Why it works:* [Explanation]
+        *Why it works:* [Detailed explanation of why this specific frame suits their face shape and features]
 
         # Image Generation Prompt
         [The prompt for the image model]
 
         # Styling Tip
-        [One bonus tip]
+        [One bonus tip for pulling off this look]
       `;
 
       const textResponse = await ai.models.generateContent({
@@ -199,18 +242,26 @@ export default function App() {
           {
             parts: [
               { text: textPrompt },
-              { inlineData: { data: base64Data, mimeType } }
+              { inlineData: { data: base64Data, mimeType } },
+              ...(refBase64 && refMime ? [{ inlineData: { data: refBase64, mimeType: refMime } }] : [])
             ]
           }
         ]
       });
 
-      const report = textResponse.text || "";
-      setResult(report);
+      const report = textResponse.text;
+      if (!report) {
+        throw new Error("The stylist failed to generate a report. Please try again.");
+      }
+      // We no longer set the result state to hide the text report
+      // setResult(report);
 
       // Step 2: Extract the prompt and generate the image
-      const promptMatch = report.match(/# Image Generation Prompt\n([\s\S]*?)\n\n#/);
+      // Improved regex to be more flexible with whitespace and section endings
+      const promptMatch = report.match(/# Image Generation Prompt\n+([\s\S]*?)(?:\n+#|$)/);
       const extractedPrompt = promptMatch ? promptMatch[1].trim() : "Add realistic eyeglasses to this person matching their face shape and style.";
+
+      console.log("Extracted Prompt:", extractedPrompt);
 
       const imageResponse = await ai.models.generateContent({
         model: imageModel,
@@ -222,23 +273,39 @@ export default function App() {
                 mimeType: mimeType,
               },
             },
+            ...(refBase64 && refMime ? [{ inlineData: { data: refBase64, mimeType: refMime } }] : []),
             {
-              text: `Edit this image to add the following eyeglasses: ${extractedPrompt}. Ensure the glasses are perfectly aligned with the eyes and ears, have realistic shadows, reflections, and match the lighting of the original photo. The person's identity must remain exactly the same. High-end fashion photography style, ultra-realistic.`,
+              text: `Edit the first image to add the following eyeglasses: ${extractedPrompt}. ${referenceImage ? "Use the style and aesthetic of the glasses in the second image as a reference." : ""} Ensure the glasses are perfectly aligned with the eyes and ears, have realistic shadows, reflections, and match the lighting of the original photo. The person's identity must remain exactly the same. High-end fashion photography style, ultra-realistic.`,
             },
           ],
         },
+        config: {
+          imageConfig: {
+            aspectRatio: "1:1"
+          }
+        }
       });
 
-      for (const part of imageResponse.candidates[0].content.parts) {
-        if (part.inlineData) {
-          setGeneratedImage(`data:image/png;base64,${part.inlineData.data}`);
-          break;
-        }
+      if (!imageResponse.candidates || imageResponse.candidates.length === 0) {
+        throw new Error("The image generator did not return any results. This might be due to safety filters.");
       }
 
-    } catch (err) {
+      const imagePart = imageResponse.candidates[0].content.parts.find(p => p.inlineData);
+      if (imagePart?.inlineData) {
+        setGeneratedImage(`data:image/png;base64,${imagePart.inlineData.data}`);
+      } else {
+        // If no image, check if there's text (maybe a refusal message)
+        const textPart = imageResponse.candidates[0].content.parts.find(p => p.text);
+        if (textPart?.text) {
+          throw new Error(`Image generation failed: ${textPart.text}`);
+        }
+        throw new Error("The image generator failed to produce a preview.");
+      }
+
+    } catch (err: any) {
       console.error("Analysis error:", err);
-      setError("Failed to analyze image or generate preview. Please try again.");
+      const message = err?.message || "Failed to analyze image or generate preview. Please try again.";
+      setError(message);
     } finally {
       setIsAnalyzing(false);
       setIsGeneratingImage(false);
@@ -380,31 +447,67 @@ export default function App() {
           <section className="space-y-4">
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-coffee-900/40">
               <span className="w-4 h-[1px] bg-coffee-900/20"></span>
-              Step 02: Style Mode
+              Step 02: Reference Style (Optional)
             </div>
             
-            <div className="grid grid-cols-2 gap-3">
-              {STYLE_MODES.map((mode) => (
-                <button
-                  key={mode.id}
-                  onClick={() => setStyleMode(mode.id === styleMode ? null : mode.id)}
-                  className={cn(
-                    "p-4 rounded-xl border text-left transition-all duration-200 group",
-                    styleMode === mode.id 
-                      ? "bg-coffee-700 border-coffee-700 text-white shadow-lg shadow-coffee-900/10" 
-                      : "bg-white border-coffee-900/5 hover:border-coffee-900/20"
-                  )}
-                >
-                  <div className="text-xl mb-2">{mode.icon}</div>
-                  <div className="font-semibold text-sm">{mode.label}</div>
-                  <div className={cn(
-                    "text-[10px] mt-1 leading-tight",
-                    styleMode === mode.id ? "text-white/60" : "text-coffee-900/40"
-                  )}>
-                    {mode.desc}
+            <div 
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={handleReferenceDrop}
+              className={cn(
+                "relative aspect-video rounded-2xl border-2 border-dashed transition-all duration-300 flex flex-col items-center justify-center overflow-hidden group",
+                referenceImage ? "border-coffee-900/10 bg-white" : "border-coffee-900/20 hover:border-coffee-900/40 bg-coffee-900/[0.02]"
+              )}
+            >
+              {referenceImage ? (
+                <>
+                  <img 
+                    src={referenceImage} 
+                    alt="Reference style" 
+                    className="w-full h-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="absolute inset-0 bg-coffee-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
+                    <button 
+                      onClick={() => referenceFileInputRef.current?.click()}
+                      className="p-3 bg-white rounded-full hover:scale-110 transition-transform"
+                      title="Upload New Reference"
+                    >
+                      <Upload className="w-5 h-5" />
+                    </button>
+                    <button 
+                      onClick={() => setReferenceImage(null)}
+                      className="p-3 bg-white text-red-500 rounded-full hover:scale-110 transition-transform"
+                      title="Remove Reference"
+                    >
+                      <Trash2 className="w-5 h-5" />
+                    </button>
                   </div>
-                </button>
-              ))}
+                </>
+              ) : (
+                <div className="flex flex-col items-center gap-3 p-4 text-center">
+                  <div className="w-10 h-10 rounded-full bg-coffee-900/5 flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <Sparkles className="w-5 h-5 text-coffee-900/40" />
+                  </div>
+                  <div>
+                    <p className="font-bold text-sm">Add a reference image</p>
+                    <p className="text-[10px] text-coffee-900/40 mt-1">Upload a style you like (Optional)</p>
+                  </div>
+                  <button 
+                    onClick={() => referenceFileInputRef.current?.click()}
+                    className="px-4 py-2 bg-white border border-coffee-900/10 rounded-lg text-xs font-bold hover:bg-coffee-900/5 transition-colors flex items-center justify-center gap-2"
+                  >
+                    <Upload className="w-3 h-3" />
+                    Upload Reference
+                  </button>
+                </div>
+              )}
+              <input 
+                type="file" 
+                ref={referenceFileInputRef} 
+                onChange={handleReferenceImageUpload} 
+                accept="image/*" 
+                className="hidden" 
+              />
             </div>
           </section>
 
@@ -474,102 +577,51 @@ export default function App() {
               </div>
             )}
 
-            {(result || generatedImage) && (
+            {generatedImage && (
               <div className="prose prose-sm max-w-none animate-in fade-in slide-in-from-bottom-4 duration-700">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-coffee-900/40 mb-8">
                   <span className="w-4 h-[1px] bg-coffee-900/20"></span>
-                  {generatedImage ? "AI Style Preview" : "Stylist Report"}
+                  AI Style Preview
                 </div>
 
-                {generatedImage ? (
-                  <div className="mb-12 space-y-6">
-                    <div className="relative aspect-square md:aspect-video rounded-3xl overflow-hidden shadow-2xl shadow-coffee-900/20 group">
-                      <img 
-                        src={generatedImage} 
-                        alt="AI Generated Preview" 
-                        className="w-full h-full object-cover"
-                        referrerPolicy="no-referrer"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-coffee-900/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-8">
-                        <p className="text-white text-sm font-medium">AI-Generated Realistic Preview</p>
-                      </div>
+                <div className="mb-12 space-y-6">
+                  <div className="relative aspect-square md:aspect-video rounded-3xl overflow-hidden shadow-2xl shadow-coffee-900/20 group">
+                    <img 
+                      src={generatedImage} 
+                      alt="AI Generated Preview" 
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-coffee-900/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-8">
+                      <p className="text-white text-sm font-medium">AI-Generated Realistic Preview</p>
+                    </div>
+                  </div>
+                  
+                  <div className="flex flex-col items-center gap-4 text-center">
+                    <div className="flex items-center gap-2 text-[10px] font-mono text-coffee-900/30 uppercase tracking-widest">
+                      <Sparkles className="w-3 h-3" />
+                      Realistic Style Applied
                     </div>
                     
-                    <div className="flex flex-col items-center gap-4 text-center">
-                      <div className="flex items-center gap-2 text-[10px] font-mono text-coffee-900/30 uppercase tracking-widest">
-                        <Sparkles className="w-3 h-3" />
-                        Realistic Style Applied
-                      </div>
-                      
-                      <button 
-                        onClick={() => {
-                          const link = document.createElement('a');
-                          link.href = generatedImage;
-                          link.download = 'visionary-style-preview.png';
-                          link.click();
-                        }}
-                        className="px-6 py-2 bg-coffee-700 text-white rounded-full text-xs font-bold hover:opacity-80 transition-opacity"
-                      >
-                        Download Preview
-                      </button>
-                    </div>
+                    <button 
+                      onClick={() => {
+                        const link = document.createElement('a');
+                        link.href = generatedImage;
+                        link.download = 'visionary-style-preview.png';
+                        link.click();
+                      }}
+                      className="px-6 py-2 bg-coffee-700 text-white rounded-full text-xs font-bold hover:opacity-80 transition-opacity"
+                    >
+                      Download Preview
+                    </button>
                   </div>
-                ) : (
-                  <div className="markdown-body">
-                    <Markdown components={{
-                      h1: ({children}) => <h1 className="text-3xl font-bold tracking-tight mb-6">{children}</h1>,
-                      h2: ({children}) => <h2 className="text-xl font-bold tracking-tight mt-10 mb-4 flex items-center gap-2">
-                        <ChevronRight className="w-5 h-5 text-coffee-900/20" />
-                        {children}
-                      </h2>,
-                      h3: ({children}) => <h3 className="text-lg font-bold tracking-tight mt-8 mb-2">{children}</h3>,
-                      p: ({children}) => <p className="text-coffee-900/70 leading-relaxed mb-4">{children}</p>,
-                      blockquote: ({children}) => {
-                        const text = children?.toString() || "";
-                        return (
-                          <div className="relative group my-6">
-                            <div className="p-6 bg-coffee-700 text-white rounded-2xl italic text-lg leading-relaxed shadow-xl shadow-coffee-900/5">
-                              {children}
-                            </div>
-                            <button 
-                              onClick={() => {
-                                const promptText = text.replace(/^> /, "").trim();
-                                navigator.clipboard.writeText(promptText);
-                              }}
-                              className="absolute top-4 right-4 p-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors text-white/60 hover:text-white"
-                              title="Copy Prompt"
-                            >
-                              <Check className="w-4 h-4" />
-                            </button>
-                          </div>
-                        );
-                      },
-                      ul: ({children}) => <ul className="grid grid-cols-1 md:grid-cols-2 gap-4 my-8">{children}</ul>,
-                      li: ({children}) => {
-                        return (
-                          <li className="list-none p-4 bg-white border border-coffee-900/5 rounded-xl shadow-sm">
-                            {children}
-                          </li>
-                        );
-                      },
-                      strong: ({children}) => <strong className="font-bold text-coffee-900">{children}</strong>,
-                    }}>
-                      {result}
-                    </Markdown>
-                  </div>
-                )}
+                </div>
                 
                 <div className="mt-12 pt-8 border-t border-coffee-900/5 flex items-center justify-between">
                   <div className="flex items-center gap-2 text-[10px] font-mono text-coffee-900/30 uppercase tracking-widest">
                     <Check className="w-3 h-3" />
                     Verified by Visionary AI
                   </div>
-                  <button 
-                    onClick={() => window.print()}
-                    className="text-xs font-bold hover:underline"
-                  >
-                    Export Report
-                  </button>
                 </div>
               </div>
             )}
